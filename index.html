@@ -394,15 +394,16 @@ dialog::backdrop{background:rgba(23,16,31,.6)}
       <span class="label" title="Change the key of the selected chord chart">Key</span>
       <select id="keyFrom" title="Original key (auto-detected — change it if it's wrong)"></select>
       <span class="karrow">→</span>
-      <select id="keyTo" title="Pick a new key: builds the transposed chart and an easy fingerpicking ebook"><option value="">New key…</option></select>
+      <select id="keyTo" title="Pick a new key: builds the transposed chart, an easy fingerpicking ebook and a Tier ebook"><option value="">New key…</option></select>
       <select id="keyFmt" title="Chart style"><option value="letters">Chords</option><option value="numbers">Numbers</option></select>
-      <button class="btn primary" id="keyMake" title="Build the chart + ebook again">Build</button>
+      <button class="btn primary" id="keyMake" title="Build the chart, ebook and Tier ebook again">Build</button>
       <span class="spacer"></span>
       <button class="btn ghost" id="keyShowChart" title="Show the new chart" disabled>Chart</button>
       <button class="btn ghost" id="keyShowBook" title="Show the easy fingerpicking ebook" disabled>eBook</button>
+      <button class="btn ghost" id="keyShowTier" title="Show the Overlapping Tier ebook (1- and 2-finger chords)" disabled>Tier eBook</button>
     </div>
     <div class="stool keyrow2">
-      <span class="kinfo" id="keyInfo">Open a PDF chord chart to change its key or build an ebook.</span>
+      <span class="kinfo" id="keyInfo">Open a PDF chord chart to change its key or build an ebook or Tier ebook.</span>
       <label class="chk" style="color:var(--muted)" title="Guitar shapes used in the ebook (a capo makes them sound in the new key)">eBook shapes
         <select id="keyShapes"><option value="auto">Auto (capo)</option><option value="G">G · anchor</option><option value="C">C shapes</option><option value="D">D shapes</option><option value="A">A shapes</option><option value="E">E shapes</option></select></label>
     </div>
@@ -3328,7 +3329,486 @@ async function renderEbookPdf(model, opts = {}){
   return pdf.build();
 }
 
-globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? parsePdfChart : undefined,parseWordsChart: typeof parseWordsChart !== 'undefined' ? parseWordsChart : undefined,transposeModel: typeof transposeModel !== 'undefined' ? transposeModel : undefined,modelToNumbers: typeof modelToNumbers !== 'undefined' ? modelToNumbers : undefined,renderChartPdf: typeof renderChartPdf !== 'undefined' ? renderChartPdf : undefined,renderEbookPdf: typeof renderEbookPdf !== 'undefined' ? renderEbookPdf : undefined,parseKey: typeof parseKey !== 'undefined' ? parseKey : undefined,keyName: typeof keyName !== 'undefined' ? keyName : undefined,KEY_LIST_MAJOR: typeof KEY_LIST_MAJOR !== 'undefined' ? KEY_LIST_MAJOR : undefined,KEY_LIST_MINOR: typeof KEY_LIST_MINOR !== 'undefined' ? KEY_LIST_MINOR : undefined,allChords: typeof allChords !== 'undefined' ? allChords : undefined,cloneModel: typeof cloneModel !== 'undefined' ? cloneModel : undefined};
+/* ---------- Overlapping Tier System "Tier eBook" (1- and 2-finger chords) ---------- */
+/* Picking idea after Bruce Emery's Overlapping Tier System (Fingerstyle Guitar From Scratch, Skeptical Guitarist):
+   the thumb plays the bass (6th, 5th or 4th string); the fingers work one of two three-string tiers that share the G and B strings. */
+const TIER = {
+  low:  { key: "low",  name: "Lower tier",  short: "LOW",  strings: [4, 3, 2], label: "D · G · B" },
+  high: { key: "high", name: "Higher tier", short: "HIGH", strings: [3, 2, 1], label: "G · B · e" }
+};
+/* minimal-finger voicings: frets low-E → high-e, finger numbers. Strings the thumb and tiers never pick are marked x. */
+const TIER_SHAPES = {
+  "G": ["3x0003", "2x0003"], "G7": ["3x0001", "3x0001"], "Gmaj7": ["3x0002", "3x0002"], "G/B": ["x20003", "x10003"], "G/D": ["xx0003", "xx0003"],
+  "Cadd9": ["x30010", "x30010"], "Cmaj7": ["x32000", "x32000"], "C/E": ["0x2010", "0x2010"], "C/G": ["3x2010", "3x2010"],
+  "Dsus2": ["xx0230", "xx0130"], "Dsus4": ["xx0233", "xx0133"], "Dm7": ["xx0211", "xx0211"],
+  "Em": ["022000", "012000"], "Em7": ["020000", "010000"], "Em/D": ["xx0000", "xx0000"], "Em7/D": ["xx0000", "xx0000"],
+  "E": ["0x2100", "0x2100"], "E7": ["020100", "020100"], "Esus4": ["022200", "011100"], "E/G#": ["4x2100", "3x2100"],
+  "A": ["x02220", "x01110"], "A7": ["x02020", "x01020"], "Asus2": ["x02200", "x01200"], "Asus4": ["x02230", "x01120"], "Asus2/C#": ["x42200", "x31200"],
+  "Am7": ["x02010", "x02010"],
+  "Bm11": ["x20200", "x10200"], "F#m": ["xx4222", "xx3111"], "F#m7": ["xx4220", "xx3120"], "Fmaj7": ["xx3210", "xx3210"],
+  "C#m": ["xx2120", "xx2130"], "B7": ["x21202", "x21304"], "D7": ["xx0212", "xx0213"]
+};
+/* what each plain chord turns into so it needs one or two fingers */
+const TIER_SUB = { "C": "Cadd9", "Cadd9": "Cadd9", "Csus2": "Cadd9", "D": "Dsus2", "Dadd9": "Dsus2", "Dsus2": "Dsus2", "Am": "Am7", "Bm": "Bm11", "Bm7": "Bm11",
+  "Dm": "Dm7", "Aadd9": "Asus2", "Asus2": "Asus2", "Gadd9": "G", "Gsus2": "G", "Gsus4": "G", "Eadd9": "E", "F": "Fmaj7", "F#m7": "F#m", "Amaj7": "A", "Emaj7": "E", "Dmaj7": "Dsus2",
+  "Cmaj7": "Cmaj7", "Fadd9": "Fmaj7", "Emaj9": "E" };
+
+function tierShape(name){
+  const s = TIER_SHAPES[name];
+  if(s) return { frets: s[0].split(""), fingers: s[1].split("") };
+  return shapeFor(name);
+}
+function fingerSet(shape, strings){
+  // distinct fretting fingers needed on the given strings (string numbers 1-6)
+  const set = new Set();
+  shape.frets.forEach((f, i) => {
+    const str = 6 - i;
+    if(strings && !strings.includes(str)) return;
+    if(f === "x" || f === "0") return;
+    const fg = shape.fingers[i]; set.add(fg && fg !== "0" && fg !== "x" ? fg : "f" + i);
+  });
+  return set;
+}
+function fingersFor(shape, tier){
+  const strings = tier ? [thumbString(shape.frets), ...TIER[tier].strings] : null;
+  return fingerSet(shape, strings).size;
+}
+function tierOK(shape, tier){
+  const t = thumbString(shape.frets);
+  return TIER[tier].strings.every(s => s !== t && shape.frets[6 - s] !== "x");
+}
+/* fret positions actually held for one tier (used to count how many fingers move between chords) */
+function heldNotes(shape, tier){
+  const strings = [thumbString(shape.frets), ...TIER[tier].strings];
+  const out = [];
+  shape.frets.forEach((f, i) => { const str = 6 - i; if(strings.includes(str) && f !== "x" && f !== "0") out.push(str + ":" + f + ":" + shape.fingers[i]); });
+  return out;
+}
+function movesBetween(a, ta, b, tb){
+  const A = heldNotes(a, ta), Bn = heldNotes(b, tb);
+  const fa = new Map(A.map(n => [n.split(":")[2], n])), fb = new Map(Bn.map(n => [n.split(":")[2], n]));
+  let moves = 0; const all = new Set([...fa.keys(), ...fb.keys()]);
+  all.forEach(f => { if(fa.get(f) !== fb.get(f)) moves++; });
+  return moves;
+}
+function tierChordName(ch){
+  if(TIER_SHAPES[ch] && fingersFor(tierShape(ch)) <= 2) return ch;
+  const p = parseChord(ch); if(!p) return ch;
+  const fam = chordFamily(p.qual);
+  const famName = { "": "", "m": "m", "m7": "m7", "maj7": "maj7", "7": "7", "sus4": "sus4", "add9": "add9" }[fam];
+  const tri = p.root + (fam === "m" || fam === "m7" ? "m" : "");
+  const cands = [];
+  if(p.bass){ cands.push(p.root + famName + "/" + p.bass, tri + "/" + p.bass); }
+  const full = p.root + famName;
+  if(TIER_SUB[full]) cands.push(TIER_SUB[full]);
+  cands.push(full);
+  if(fam === "add9" && TIER_SUB[p.root + "sus2"]) cands.push(TIER_SUB[p.root + "sus2"]);
+  if(TIER_SUB[tri]) cands.push(TIER_SUB[tri]);
+  cands.push(tri);
+  // prefer the first candidate that needs two fingers or fewer
+  for(const c of cands) if(TIER_SHAPES[c] && fingersFor(tierShape(c)) <= 2) return c;
+  for(const c of cands) if(TIER_SHAPES[c]) return c;
+  return easyChordName(ch, false);
+}
+function chooseTierShapeKey(key, pref){
+  const majPc = relMajorPc(key);
+  if(pref && pref !== "auto"){ return { shape: pref, capo: ((majPc - pcOf(pref)) % 12 + 12) % 12 }; }
+  // G, D, A and E families have one- and two-finger I, IV, V and vi chords; C needs F
+  const opts = [["G", 0], ["D", 0.3], ["A", 0.6], ["E", 0.9], ["C", 2.6]];
+  let best = null;
+  for(const [s, pen] of opts){
+    const capo = ((majPc - pcOf(s)) % 12 + 12) % 12;
+    if(capo > 7) continue;
+    const sc = capo + pen * 1.2;
+    if(!best || sc < best.sc) best = { sc, shape: s, capo };
+  }
+  return best;
+}
+/* tier patterns: cells keyed by row → [step, finger, pinch?] */
+const TIER_PATTERNS = [
+  { n: 1, name: "Lower-Tier Roll", tag: "PATTERN 1 · LOWER TIER · D G B", tier: "low", order: "T - i - m - a - m - i - m - i",
+    desc: "Thumb on the bass, then index, middle and ring roll across the lower tier (D, G, B) and back. Warm and full — the fingers stay close to the bass.",
+    tip: "Rest i, m and a on the D, G and B strings before you start. They never leave that tier.",
+    rows: ["1", "2", "3", "4", "Bass"], cells: { "2": [[3, "a"]], "3": [[2, "m"], [4, "m"], [6, "m"]], "4": [[1, "i"], [5, "i"], [7, "i"]], "Bass": [[0, "T"]] } },
+  { n: 2, name: "Higher-Tier Roll", tag: "PATTERN 2 · HIGHER TIER · G B e", tier: "high", order: "P - i - m - i - T - i - m - i",
+    desc: "The same hand shape moved up one string: index on G, middle on B, ring on the high e. Pinch the bass and the high e on beat 1, thumb again on beat 3. Bright and clear.",
+    tip: "Chords with the bass on the 4th string always use this tier — the thumb owns the D string.",
+    rows: ["1", "2", "3", "4", "Bass"], cells: { "1": [[0, "a", true]], "2": [[2, "m"], [6, "m"]], "3": [[1, "i"], [3, "i"], [5, "i"], [7, "i"]], "Bass": [[0, "T", true], [4, "T"]] } },
+  { n: 3, name: "Overlap Switch", tag: "PATTERN 3 · BOTH TIERS · THE OVERLAP", tier: "both", order: "T - i - m - a  |  T - i - m - a",
+    desc: "First half of the bar in the lower tier, second half in the higher tier. Your hand slides just one string — G and B are in both tiers, so two of your fingers never really move.",
+    tip: "Say it out loud: “low, low, low — high, high, high.” The thumb lands on beat 1 and beat 3.",
+    rows: ["1", "2", "3", "4", "Bass"], cells: { "1": [[7, "a"]], "2": [[3, "a"], [6, "m"]], "3": [[2, "m"], [5, "i"]], "4": [[1, "i"]], "Bass": [[0, "T"], [4, "T"]] } }
+];
+function drawTierGrid(pdf, pat, x, y, w){
+  const names = { "1": "e (1)", "2": "B (2)", "3": "G (3)", "4": "D (4)", "Bass": "Bass" };
+  const lab = 30, cw = (w - lab) / 8, ch = 12.5;
+  ["1", "&", "2", "&", "3", "&", "4", "&"].forEach((c, i) => pdf.text(c, x + lab + i * cw + cw / 2, y + 7, { font: "C", size: 6.5, color: "#555", align: "center" }));
+  pat.rows.forEach((r, ri) => {
+    const ry = y + 11 + ri * (ch + 2.5);
+    const inLow = ["2", "3", "4"].includes(r), inHigh = ["1", "2", "3"].includes(r);
+    pdf.text(names[r], x + lab - 4, ry + ch * 0.7, { font: "C", size: 6, color: inLow && inHigh ? SK.goldT : "#555", align: "right" });
+    for(let i = 0; i < 8; i++){
+      const cell = (pat.cells[r] || []).find(c => c[0] === i);
+      const cx = x + lab + i * cw + 1.5;
+      if(cell){ pdf.rrect(cx, ry, cw - 3, ch, 2.5, { fill: cell[2] ? SK.gold : SK.dark }); pdf.text(cell[1], cx + (cw - 3) / 2, ry + ch * 0.72, { font: "C", size: 7, color: cell[2] ? SK.dark : "#fff", align: "center" }); }
+      else pdf.rrect(cx, ry, cw - 3, ch, 2.5, { fill: inLow && inHigh ? "#F6EBC8" : "#EFEFEF" });
+    }
+  });
+  const gy = y + 11 + pat.rows.length * (ch + 2.5) + 9;
+  pdf.text("Order: " + pat.order, x + lab, gy, { font: "C", size: 7, color: SK.ink });
+  return gy - y + 4;
+}
+/* the six strings with the thumb zone and the two overlapping tiers */
+function drawTierMap(pdf, x, y, w, h){
+  const names = ["E", "A", "D", "G", "B", "e"];
+  const sx = w / 6, top = y + 30, bot = y + h - 8;
+  const cx = i => x + i * sx + sx / 2;
+  for(let i = 0; i < 6; i++){
+    pdf.line(cx(i), top, cx(i), bot - 20, { color: "#999", lw: 0.4 + (5 - i) * 0.18 });
+    pdf.text(names[i], cx(i), y + 12, { font: "B", size: 10, color: SK.ink, align: "center" });
+    pdf.text(String(6 - i), cx(i), y + 23, { font: "C", size: 6, color: "#888", align: "center" });
+  }
+  pdf.rrect(x + 3, top, 3 * sx - 6, bot - top, 8, { stroke: SK.gold, lw: 1 });
+  pdf.text("THUMB  6 · 5 · 4", x + 1.5 * sx, bot - 8, { font: "C", size: 6.6, color: SK.goldT, align: "center" });
+  pdf.circle(cx(0), top + 18, 7, { fill: SK.gold }); pdf.circle(cx(1), top + 18, 7, { fill: SK.gold }); pdf.circle(cx(2), top + 18, 7, { fill: SK.gold });
+  [0, 1, 2].forEach(i => pdf.text("T", cx(i), top + 20.5, { font: "C", size: 7, color: SK.dark, align: "center" }));
+  const tierBox = (i0, yy, fill, ink, label) => {
+    pdf.rrect(x + i0 * sx + 4, yy, 3 * sx - 8, 36, 8, { fill });
+    pdf.text(label, x + (i0 + 1.5) * sx, yy + 11, { font: "C", size: 5.8, color: ink, align: "center" });
+    ["i", "m", "a"].forEach((f, k) => { pdf.circle(cx(i0 + k), yy + 24, 6.5, { fill: "#ffffff" }); pdf.text(f, cx(i0 + k), yy + 26.5, { font: "C", size: 7.5, color: SK.dark, align: "center" }); });
+  };
+  tierBox(2, top + 34, "#2a2a2a", "#ffffff", "LOWER TIER");
+  tierBox(3, top + 78, SK.gold, SK.dark, "HIGHER TIER");
+  pdf.rrect(x + 3 * sx + 1, top + 28, 2 * sx - 2, 92, 10, { stroke: SK.dark, lw: 1, dash: [3, 2] });
+  pdf.text("OVERLAP", x + 4 * sx, top + 130, { font: "C", size: 6.6, color: SK.ink, align: "center" });
+}
+
+async function renderTierEbookPdf(model, opts = {}){
+  const pdf = new PDFDoc(612, 792);
+  pdf.addImage("logoW", b64ToBytes(SK_ASSETS.logoW));
+  pdf.addImage("logoBig", b64ToBytes(SK_ASSETS.logoBig));
+  pdf.addImage("brush", b64ToBytes(SK_ASSETS.brush));
+  const concert = model.key;
+  const plan = chooseTierShapeKey(concert, opts.shapeKey);
+  const shapeKeyObj = concert.minor ? { tonic: spell(pcOf(plan.shape) + 9, { tonic: plan.shape, minor: false }), minor: true } : { tonic: plan.shape, minor: false };
+  const easy = cloneModel(transposeModel(model, shapeKeyObj));
+  easy.sections.forEach(s => s.lines.forEach(l => (l.chords || []).forEach(c => { c.c = tierChordName(c.c); })));
+  const uniq = []; allChords(easy).forEach(c => { if(!uniq.includes(c)) uniq.push(c); });
+  const shapes = uniq.map(n => ({ name: n, shape: tierShape(n) })).filter(s => s.shape);
+  shapes.forEach(s => {
+    s.all = fingersFor(s.shape);
+    s.low = tierOK(s.shape, "low") ? fingersFor(s.shape, "low") : null;
+    s.high = tierOK(s.shape, "high") ? fingersFor(s.shape, "high") : null;
+  });
+  // home tier: the tier that needs the fewest fingers across the song (chords that can't use it take the other one)
+  const cost = t => shapes.reduce((n, s) => n + (s[t] == null ? 3 : s[t]), 0);
+  const home = cost("low") < cost("high") ? "low" : "high", away = home === "low" ? "high" : "low";
+  shapes.forEach(s => { s.tier = s[home] != null ? home : (s[away] != null ? away : home); s.use = s[s.tier] == null ? s.all : s[s.tier]; });
+  const info = n => shapes.find(s => s.name === n);
+  const seq = []; allChords(easy).forEach(c => { if(seq[seq.length - 1] !== c) seq.push(c); });
+  let totalMoves = 0, changes = 0;
+  for(let i = 1; i < seq.length; i++){ const a = info(seq[i - 1]), b = info(seq[i]); if(a && b){ totalMoves += movesBetween(a.shape, a.tier, b.shape, b.tier); changes++; } }
+  const avgMoves = changes ? totalMoves / changes : 0;
+  const oneTwo = shapes.filter(s => s.use <= 2).length;
+  let gPer = 4, grids = buildGrids(easy, 4);
+  if(grids.reduce((n, g) => n + g.rows.length, 0) > 30){ gPer = 6; grids = buildGrids(easy, 6); }
+  const tempo = model.tempo || 80;
+  const pat = shapes.some(s => s.tier !== home) ? 3 : (home === "low" ? 1 : 2);
+  const title = model.title || "Untitled";
+  const keyTxt = keyName(concert);
+  const capoTxt = plan.capo ? `Capo ${plan.capo}` : "No capo";
+  const footer = `Overlapping Tier Fingerpicking · ${title} · Smooth Keyz Academy · Lead sheet by John H. Hinson III, PhD`;
+  const credit = "Picking approach after the Overlapping Tier System in Bruce Emery's Fingerstyle Guitar From Scratch (Skeptical Guitarist Publications).";
+  let pageNo = 0;
+  const L = 40, R = 572, CW = R - L;
+  const fWord = n => n === 0 ? "open" : `${n} finger${n === 1 ? "" : "s"}`;
+
+  /* ---- 1. cover ---- */
+  pdf.addPage(); pageNo++;
+  pdf.rect(0, 0, 612, 792, { fill: SK.dark });
+  pdf.text("FINGERPICKING  |  OVERLAPPING TIERS  |  1 & 2 FINGER CHORDS", 44, 58, { font: "B", size: 7.6, track: 1.1, color: SK.gold });
+  bigTitle(pdf, [["THE OVERLAPPING", SK.gold]], 42, 118, 50);
+  bigTitle(pdf, [["TIER SYSTEM", "#ffffff"]], 42, 166, 50);
+  pdf.text("ONE- AND TWO-FINGER LEAD SHEET + SHORT EBOOK FOR", 44, 196, { font: "B", size: 10, color: SK.gold });
+  pdf.image("brush", 14, 206, 590, 94);
+  let ts = 36; while(ts > 16 && textWidth(title.toUpperCase(), "B", ts, { scale: 80 }) > 470) ts -= 1;
+  pdf.text(title.toUpperCase(), 52, 250 + ts * 0.36, { font: "B", size: ts, scale: 80, color: SK.dark });
+  if(model.artist) pdf.text(model.artist.toUpperCase(), 48, 318, { font: "B", size: 9.5, track: 1.6, color: "#ffffff" });
+  pdf.circle(480, 400, 62, { stroke: SK.gold, lw: 3, fill: "#161616" });
+  pdf.text("KEY OF", 480, 372, { font: "B", size: 8, track: 1.5, color: "#ffffff", align: "center" });
+  pdf.text(keyTxt, 480, 412, { font: "B", size: 38, scale: 85, color: SK.gold, align: "center" });
+  pdf.text(`${capoTxt.toUpperCase()} · ${plan.shape} SHAPES`, 480, 432, { font: "B", size: 7, color: "#ffffff", align: "center" });
+  pdf.text(`${TIER[home].short} TIER HOME`, 480, 445, { font: "B", size: 7, color: SK.gold, align: "center" });
+  const feats = [
+    [String(shapes.length), `${shapes.length} small shape${shapes.length === 1 ? "" : "s"}`, `${oneTwo} of them need one or two fingers in your tier`],
+    ["2", "2 overlapping tiers", "Lower tier D·G·B, higher tier G·B·e"],
+    ["3", "3 tier patterns", "Lower Roll, Higher Roll and Overlap Switch"],
+    ["♪", "Chart + easy chords", "Tier, thumb string and fingers under every chord"]
+  ];
+  feats.forEach((f, i) => {
+    const y = 360 + i * 46;
+    pdf.circle(62, y, 15, { fill: SK.gold });
+    pdf.text(/^\d+$/.test(f[0]) ? f[0] : "+", 62, y + 4.5, { font: "B", size: 12, color: SK.dark, align: "center" });
+    pdf.text(f[1], 88, y - 1, { font: "B", size: 12, color: "#ffffff" });
+    pdf.text(f[2], 88, y + 12, { font: "R", size: 8.4, color: "#bbbbbb" });
+    if(i < 3) pdf.line(88, y + 23, 330, y + 23, { color: "#333", lw: 0.6 });
+  });
+  pdf.text("Fewer Fingers, More Music", 44, 590, { font: "BI", size: 26, color: SK.gold });
+  pdf.text("WRITTEN BY", 44, 640, { font: "B", size: 7, track: 2, color: "#999" });
+  pdf.text("JOHN H. HINSON III, PhD", 44, 658, { font: "B", size: 14, color: "#ffffff" });
+  pdf.text("For  ACOUSTIC & ELECTRIC GUITAR", 44, 680, { font: "B", size: 9, color: SK.gold });
+  pdf.rrect(372, 600, 196, 86, 14, { fill: "#1b1b1b", stroke: SK.gold, lw: 1.2 });
+  pdf.image("logoBig", 380, 608, 70, 70);
+  pdf.text("SMOOTH KEYZ", 458, 636, { font: "B", size: 13, color: "#ffffff" });
+  pdf.text("ACADEMY", 458, 652, { font: "B", size: 13, color: "#ffffff" });
+  pdf.text("GUITAR METHOD SERIES", 458, 666, { font: "B", size: 6, track: 1, color: SK.gold });
+
+  /* ---- 2. how the tiers work ---- */
+  pdf.addPage(); pageNo++;
+  skFrame(pdf, pageNo, "The tiers", footer);
+  pdf.text("BEFORE YOU BEGIN", L, 96, { font: "C", size: 7, track: 1.6, color: SK.goldT });
+  bigTitle(pdf, [["HOW THE ", SK.ink], ["TIERS WORK", SK.gold]], L, 134, 40);
+  para(pdf, "Your thumb plays the bass. Your index, middle and ring fingers sit on three neighbouring strings — a tier — and stay there. Two tiers overlap on the G and B strings, so switching tiers moves your hand just one string.", L, 154, CW, { font: "B", size: 9.6, color: SK.ink });
+  drawTierMap(pdf, L, 190, 300, 170);
+  const bx = L + 316, bw2 = CW - 316;
+  pdf.rrect(bx, 190, bw2, 170, 12, { fill: SK.dark });
+  pdf.text("SONG AT A GLANCE", bx + 14, 210, { font: "C", size: 7, track: 1.5, color: SK.gold });
+  ts = 20; while(ts > 11 && textWidth(title.toUpperCase(), "B", ts, { scale: 78 }) > bw2 - 28) ts--;
+  pdf.text(title.toUpperCase(), bx + 14, 234, { font: "B", size: ts, scale: 78, color: "#ffffff" });
+  [["Key", keyTxt], ["Shapes", `${plan.shape} family · ${capoTxt.toLowerCase()}`], ["Home tier", `${TIER[home].name} (${TIER[home].label})`],
+   ["Pattern", `${pat} · ${TIER_PATTERNS[pat - 1].name}`], ["Fingers", `${oneTwo} of ${shapes.length} chords use 1–2`], ["Moves", `${avgMoves.toFixed(1)} fingers per change`]]
+    .forEach((g, i) => { pdf.text(g[0], bx + 14, 256 + i * 16, { font: "R", size: 7.8, color: "#aaa" }); pdf.text(g[1], bx + 72, 256 + i * 16, { font: "B", size: 8.2, color: "#fff" }); });
+  // bass / tier combinations
+  pdf.text("BASS / TIER COMBINATIONS", L, 390, { font: "C", size: 7, track: 1.6, color: "#444" });
+  const combos = [["Bass on the 6th", "E string", "Either tier", "G, Em, E, Esus4, G7 — the most freedom."],
+    ["Bass on the 5th", "A string", "Either tier", "Cadd9, A, Am7, Asus2 — the lower tier sits right next to the bass."],
+    ["Bass on the 4th", "D string", "Higher tier only", "Dsus2, Dsus4, F#m — the thumb owns the D string, so the fingers step up."]];
+  combos.forEach((c, i) => {
+    const y = 400 + i * 40;
+    pdf.rrect(L, y, CW, 34, 8, { fill: i % 2 ? "#ffffff" : SK.cream, stroke: SK.creamB, lw: 0.6 });
+    pdf.text(c[0], L + 12, y + 15, { font: "B", size: 9, color: SK.ink });
+    pdf.text(c[1], L + 12, y + 26, { font: "R", size: 7, color: "#777" });
+    pill(pdf, c[2].toUpperCase(), L + 120, y + 9, { fill: i === 2 ? SK.gold : "#ffffff", stroke: i === 2 ? SK.gold : SK.dark, size: 6.4 });
+    para(pdf, c[3], L + 226, y + 19, CW - 236, { size: 8, lh: 10 });
+  });
+  pdf.text("WHY ONE AND TWO FINGERS ARE ENOUGH", L, 540, { font: "C", size: 7, track: 1.6, color: "#444" });
+  para(pdf, "In this style you only pick four strings per chord: the bass and the three strings of your tier. A finger on a string you never pick does nothing — so every shape in this book keeps only the notes that sound. Most chords shrink to one or two fingers, and many changes move a single finger.", L, 556, CW, { size: 8.6, lh: 12 });
+  pdf.rrect(L, 612, CW, 52, 10, { fill: SK.paleGold, stroke: SK.gold, lw: 1 });
+  pdf.circle(L + 22, 638, 9, { fill: SK.gold }); skStar(pdf, L + 22, 638, 5.5);
+  para(pdf, `This song's home is the ${TIER[home].name.toLowerCase()} (${TIER[home].label}).${shapes.some(s => s.tier !== home) ? ` ${shapes.filter(s => s.tier !== home).map(s => s.name).join(", ")} step${shapes.filter(s => s.tier !== home).length === 1 ? "s" : ""} into the ${TIER[away].name.toLowerCase()} — the overlap makes that a one-string shift.` : " Every chord stays in it — your picking hand never has to move."}`, L + 40, 632, CW - 54, { size: 8.4, lh: 11 });
+  para(pdf, credit, L, 690, CW, { size: 7, lh: 9, color: "#888" });
+
+  /* ---- 3. the shapes ---- */
+  pdf.addPage(); pageNo++;
+  skFrame(pdf, pageNo, "1 & 2 finger shapes", footer);
+  pdf.text("PART 1 · EVERY CHORD IN THIS SONG", L, 96, { font: "C", size: 7, track: 1.6, color: SK.goldT });
+  pdf.text("One- and Two-Finger Shapes", L, 122, { font: "B", size: 24, color: SK.ink });
+  richLine(pdf, [["Numbers = fingers", "B", SK.ink], [" (1 index, 2 middle, 3 ring). ", "R"], ["o", "B", SK.ink], [" = open, ", "R"], ["×", "B", SK.ink], [" = not picked. ", "R"], ["Gold", "B", SK.goldT], [" = thumb string. The badge shows the fingers you need in each tier.", "R"]], L, 140, 8.2);
+  const perRow = 5, cardW = (CW - (perRow - 1) * 8) / perRow, cardH = 132;
+  let sy = 152;
+  shapes.slice(0, 15).forEach((s, i) => {
+    const x = L + (i % perRow) * (cardW + 8), y = sy + Math.floor(i / perRow) * (cardH + 8);
+    drawDiagram(pdf, s.name, s.shape, x, y, { card: true, cardW, cardH, scale: 1.2 });
+    const lowT = s.low == null ? "—" : String(s.low), highT = s.high == null ? "—" : String(s.high);
+    pdf.text(`LOW ${lowT}   HIGH ${highT}`, x + cardW / 2, y + cardH - 8, { font: "C", size: 6.4, color: SK.ink, align: "center" });
+    pdf.rrect(x + cardW - 22, y + 4, 18, 12, 6, { fill: s.use <= 1 ? SK.gold : s.use <= 2 ? SK.dark : "#bbb" });
+    pdf.text(String(s.use) + "f", x + cardW - 13, y + 12.6, { font: "C", size: 6.4, color: s.use <= 1 ? SK.dark : "#fff", align: "center" });
+  });
+  sy += Math.ceil(Math.min(15, shapes.length) / perRow) * (cardH + 8) + 6;
+  if(sy < 600){
+    pdf.rrect(L, sy, CW, 50, 10, { fill: SK.paleGold, stroke: SK.gold, lw: 1 });
+    pdf.circle(L + 20, sy + 25, 9, { fill: SK.gold }); skStar(pdf, L + 20, sy + 25, 5.5);
+    para(pdf, `Move only what sounds. In the ${TIER[home].name.toLowerCase()} this song averages ${avgMoves.toFixed(1)} finger${avgMoves.toFixed(1) === "1.0" ? "" : "s"} moving per chord change. If a finger is already on the right fret for the next chord, leave it there.`, L + 38, sy + 19, CW - 50, { size: 8, lh: 10.5 });
+    sy += 66;
+    // change table
+    pdf.text("CHORD CHANGES IN THIS SONG", L, sy, { font: "C", size: 7, track: 1.6, color: "#444" });
+    const pairs = []; for(let i = 1; i < seq.length; i++){ const k = seq[i - 1] + " → " + seq[i]; if(!pairs.find(p => p.k === k)){ const a = info(seq[i - 1]), b = info(seq[i]); if(a && b) pairs.push({ k, m: movesBetween(a.shape, a.tier, b.shape, b.tier), t: a.tier !== b.tier }); } }
+    const cols = 3, pw = CW / cols;
+    pairs.slice(0, Math.max(0, Math.floor((724 - sy - 10) / 14)) * cols).forEach((p, i) => {
+      const x = L + (i % cols) * pw, y = sy + 16 + Math.floor(i / cols) * 14;
+      pdf.text(p.k, x, y, { font: "B", size: 8, color: SK.ink });
+      pdf.text(`${p.m} move${p.m === 1 ? "" : "s"}${p.t ? " · tier shift" : ""}`, x + pw - 12, y, { font: "C", size: 6.8, color: p.m <= 1 ? SK.goldT : "#666", align: "right" });
+    });
+  }
+
+  /* ---- 4. patterns ---- */
+  pdf.addPage(); pageNo++;
+  skFrame(pdf, pageNo, "Tier patterns", footer);
+  pdf.text("PART 2 · THREE TIER PATTERNS · ROWS IN GOLD ARE THE OVERLAP (G AND B)", L, 96, { font: "C", size: 6.8, track: 1.2, color: "#444" });
+  [[SK.dark, "pluck"], [SK.gold, "pinch (thumb + ring together)"]].reduce((x, [c, t]) => {
+    pdf.rrect(x, 103, 14, 9, 2, { fill: c }); pdf.text(t, x + 18, 110, { font: "R", size: 6.8, color: "#444" }); return x + 26 + textWidth(t, "R", 6.8);
+  }, L + 330);
+  let py = 124;
+  TIER_PATTERNS.forEach(p => {
+    const h = 196;
+    pdf.rrect(L, py, CW, h, 12, { stroke: p.n === pat ? SK.gold : "#d0d0d0", lw: p.n === pat ? 1.6 : 0.8 });
+    pdf.circle(L + 22, py + 26, 11, { fill: SK.dark }); pdf.text(String(p.n), L + 22, py + 30, { font: "B", size: 11, color: "#fff", align: "center" });
+    pdf.text(p.tag, L + 40, py + 21, { font: "C", size: 6.4, track: 0.8, color: SK.goldT });
+    pdf.text(p.name, L + 40, py + 36, { font: "B", size: 14, color: SK.ink });
+    if(p.n === pat) pill(pdf, "THIS SONG", R - 14, py + 14, { align: "right", fill: SK.gold, stroke: SK.gold, size: 6.6 });
+    let dy = py + 56;
+    dy += para(pdf, p.desc, L + 16, dy, 230, { size: 8, lh: 10.6 }) + 6;
+    para(pdf, "Tip: " + p.tip, L + 16, dy, 230, { size: 8, lh: 10.6, color: "#444" });
+    drawTierGrid(pdf, p, L + 262, py + 52, CW - 278);
+    py += h + 10;
+  });
+
+  /* ---- 5. song chart ---- */
+  const chartPage = (cont) => {
+    pdf.addPage(); pageNo++;
+    skFrame(pdf, pageNo, "Song chart", footer);
+    pdf.text(`THE SONG · ${title.toUpperCase()}${cont ? " (CONTINUED)" : ""}`, L, 96, { font: "C", size: 7, track: 1.4, color: "#444" });
+    pdf.text("T: thumb string · LOW/HIGH: tier · f: fingers", R, 96, { font: "R", size: 6.8, color: "#555", align: "right" });
+    return 110;
+  };
+  let y = chartPage(false);
+  pdf.circle(L + 20, y + 22, 11, { fill: SK.dark }); pdf.text("1", L + 20, y + 26, { font: "B", size: 11, color: "#fff", align: "center" });
+  if(model.artist) pdf.text(model.artist.toUpperCase(), L + 38, y + 16, { font: "C", size: 6.8, track: 1.2, color: SK.goldT });
+  ts = 15; while(ts > 10 && textWidth(title, "B", ts) > 260) ts--;
+  pdf.text(title, L + 38, y + 31, { font: "B", size: ts, color: SK.ink });
+  let px = R;
+  px -= pill(pdf, `Pattern ${pat}`, px, y + 12, { align: "right", fill: SK.paleGold, stroke: SK.creamB }) + 5;
+  px -= pill(pdf, `${TIER[home].short} TIER`, px, y + 12, { align: "right", font: "C" }) + 5;
+  px -= pill(pdf, plan.capo ? `CAPO ${plan.capo}` : "NO CAPO", px, y + 12, { align: "right" }) + 5;
+  pill(pdf, `KEY ${keyTxt}`, px, y + 12, { align: "right", fill: SK.dark, stroke: SK.dark, color: SK.gold });
+  y += 44;
+  const mini = shapes.slice(0, 14), mW = 64, mH = 84, mPer = Math.floor((CW + 6) / (mW + 6));
+  mini.forEach((s, i) => drawDiagram(pdf, s.name, s.shape, L + (i % mPer) * (mW + 6), y + Math.floor(i / mPer) * (mH + 6), { card: true, cardW: mW, cardH: mH, scale: 0.92 }));
+  y += Math.ceil(mini.length / mPer) * (mH + 6) + 10;
+  const labW = 78, bx0 = L + labW, bw = (CW - labW - 34 - 6 * (gPer - 1)) / gPer, bh = 30;
+  for(const g of grids){
+    let first = true;
+    for(const row of g.rows){
+      if(y + bh > 712){ y = chartPage(true); first = true; }
+      if(first) pdf.text(g.label.slice(0, 14), L + 2, y + bh / 2 + 3, { font: "C", size: 7.4, track: 1, color: SK.goldT });
+      if(first && g.reps > 1 && g.rows.length > 1) pdf.text(`loop ×${g.reps}`, L + 2, y + bh / 2 + 13, { font: "R", size: 6.4, color: "#999" });
+      first = false;
+      for(let i = 0; i < gPer; i++){
+        const c = row.cells[i]; const x = bx0 + i * (bw + 6);
+        const si = c && info(c);
+        const away2 = si && si.tier !== home;
+        pdf.rrect(x, y, bw, bh, 6, { fill: away2 ? SK.paleGold : SK.cream, stroke: away2 ? SK.gold : SK.creamB, lw: 0.6 });
+        if(!c) continue;
+        drawChordSym(pdf, c, x + bw / 2 - drawChordSym(null, c, 0, 0, 11) / 2, y + 13, 11, { color: SK.ink });
+        if(si) pdf.text(`T: ${ORD(thumbString(si.shape.frets))} · ${TIER[si.tier].short} · ${si.use}f`, x + bw / 2, y + 24, { font: "C", size: gPer > 4 ? 5.2 : 6, color: SK.goldT, align: "center" });
+      }
+      if(row.n > 1) pill(pdf, `×${row.n}`, R, y + bh / 2 - 8, { align: "right", fill: SK.gold, stroke: SK.gold, size: 7 });
+      y += bh + 4;
+    }
+    y += 4;
+  }
+  const ord = orderList(model);
+  if(ord.length){
+    const ordLines = wrapText("ORDER  " + ord.join(" → ") + `  ·  ${plan.capo ? "capo " + plan.capo : "no capo"} — sounds in ${keyTxt}`, "C", 7.2, CW);
+    if(y + ordLines.length * 11 > 724) y = chartPage(true);
+    ordLines.forEach((l, i) => pdf.text(l, L, y + 8 + i * 11, { font: "C", size: 7.2, color: SK.ink }));
+    pdf.text("ORDER", L, y + 8, { font: "C", size: 7.2, color: SK.goldT });
+  }
+
+  /* ---- 6. easy tier chords (lyrics) ---- */
+  const lead = cloneModel(easy);
+  const seenSec = new Map();
+  lead.sections = lead.sections.filter(s => {
+    const k = baseSectionName(s.name) + "|" + JSON.stringify(s.lines.map(l => [l.lyric, (l.chords || []).map(c => c.c)]));
+    if(seenSec.has(k)){ const prev = seenSec.get(k); prev.reps = (prev.reps || 1) + 1; return false; }
+    seenSec.set(k, s); return true;
+  });
+  lead.sections.forEach(s => { if(s.reps > 1) s.note = (s.note ? s.note + " · " : "") + `play ×${s.reps}`; });
+  if(lead.sections.some(s => s.lines.some(l => l.lyric && l.lyric.trim()))){
+    const cfg = { cols: 2, left: L + 2, gutter: 20, colW: (CW - 4 - 20) / 2, chordSize: 9.6, lyricSize: 9, chordColor: SK.ink, lyricColor: "#333", noteColor: "#999",
+      rowGap: 2.5, secGap: 9, bottom: 726, boxPad: { l: 2, b: 2, cont: 4 } };
+    cfg.availW = cfg.colW - 6;
+    cfg.top = pi => pi === 0 ? 168 : 110;
+    cfg.headH = sec => sec.name ? 17 : 4;
+    flowSections(lead, cfg).forEach((pg, pi) => {
+      pdf.addPage(); pageNo++;
+      skFrame(pdf, pageNo, "Tier chords", footer);
+      if(pi === 0){
+        pdf.text("PART 3 · SING AND PLAY", L, 96, { font: "C", size: 7, track: 1.6, color: SK.goldT });
+        bigTitle(pdf, [["ONE & TWO FINGER ", SK.ink], ["CHORDS", SK.gold]], L, 128, 28);
+        pdf.text(title, L, 146, { font: "B", size: 11, color: SK.ink });
+        let qx = R;
+        qx -= pill(pdf, plan.capo ? `CAPO ${plan.capo} · ${plan.shape} SHAPES` : `${plan.shape} SHAPES · NO CAPO`, qx, 116, { align: "right", fill: SK.dark, stroke: SK.dark, color: SK.gold }) + 5;
+        pill(pdf, `${TIER[home].short} TIER`, qx, 116, { align: "right" });
+        pdf.text("Chord names are the small shapes on page 3 — the capo does the rest.", R, 146, { font: "R", size: 7.4, color: "#777", align: "right" });
+      } else pdf.text(`TIER CHORDS · ${title.toUpperCase()} (CONTINUED)`, L, 96, { font: "C", size: 7, track: 1.4, color: "#444" });
+      for(const it of pg.items){
+        if(it.kind === "box" && it.head && it.sec.name){
+          pdf.text(it.sec.name.toUpperCase(), it.x, it.y0 + 10, { font: "C", size: 7.6, track: 1.2, color: SK.goldT });
+          const nw = textWidth(it.sec.name.toUpperCase(), "C", 7.6, { track: 1.2 });
+          pdf.line(it.x + nw + 6, it.y0 + 7.5, it.x + cfg.colW, it.y0 + 7.5, { color: SK.creamB, lw: 0.8 });
+          if(it.sec.note) pdf.text(it.sec.note, it.x + cfg.colW, it.y0 + 4, { font: "I", size: 6.4, color: "#aaa", align: "right" });
+        }
+      }
+      for(const it of pg.items) if(it.kind === "row") drawRow(pdf, it.r, it.x, it.y, cfg);
+    });
+  }
+
+  /* ---- 7. practice plan ---- */
+  pdf.addPage(); pageNo++;
+  skFrame(pdf, pageNo, "Practice plan", footer);
+  pdf.text("PART 4 · PRACTICE", L, 96, { font: "C", size: 7, track: 1.6, color: SK.goldT });
+  bigTitle(pdf, [["7-DAY ", SK.ink], ["TIER PLAN", SK.gold]], L, 132, 38);
+  para(pdf, "Fifteen minutes a day. Plant the picking hand in a tier first; the fretting hand only has one or two fingers to think about.", L, 152, CW, { font: "B", size: 9.5, color: SK.ink });
+  const days = [
+    ["Day 1", "Find the tiers", "Open strings only: thumb on 6, then i-m-a on D-G-B, then on G-B-e.", "10 min"],
+    ["Day 2", "Small shapes", `Learn the shapes on page 3. Change ${seq.slice(0, 2).join(" → ") || "two chords"} moving only what changes.`, "15 min"],
+    ["Day 3", `${TIER[home].name}`, `Pattern ${home === "low" ? 1 : 2} on one chord, then on every box of the chart.`, "15 min"],
+    ["Day 4", "Overlap Switch", "Pattern 3: low tier on beat 1, high tier on beat 3. Slide one string.", "15 min"],
+    ["Day 5", "Sections", `Play each section with Pattern ${pat} at 60 bpm.`, "20 min"],
+    ["Day 6", "Sing it", "One & two finger chords page: hum, then sing while you pick.", "20 min"],
+    ["Day 7", "Play along", `${plan.capo ? "Capo " + plan.capo + " on" : "No capo"} — play with the recording in ${keyTxt}.`, "20 min"]
+  ];
+  let dy = 172;
+  pdf.rrect(L, dy, CW, 24 + days.length * 26, 10, { stroke: "#d6d6d6", lw: 0.8 });
+  ["DAY", "FOCUS", "WHAT TO DO", "TIME", "DONE"].forEach((h, i) => pdf.text(h, L + [14, 66, 168, 452, 494][i], dy + 16, { font: "C", size: 6.6, track: 0.8, color: "#666" }));
+  days.forEach((d, i) => {
+    const ry = dy + 24 + i * 26;
+    if(i % 2 === 0) pdf.rect(L + 1, ry, CW - 2, 26, { fill: "#FAF7EF" });
+    pdf.text(d[0], L + 14, ry + 16, { font: "B", size: 8.4, color: SK.ink });
+    pdf.text(d[1], L + 66, ry + 16, { font: "B", size: 8, color: SK.goldT });
+    pdf.text(d[2], L + 168, ry + 16, { font: "R", size: 7.6, color: "#333" });
+    pdf.text(d[3], L + 452, ry + 16, { font: "C", size: 7.4, color: SK.ink });
+    pdf.rrect(L + 494, ry + 7, 12, 12, 2, { stroke: SK.dark, lw: 0.8 });
+  });
+  dy += 24 + days.length * 26 + 24;
+  pdf.text("FIX-IT CHART", L, dy, { font: "C", size: 7, track: 1.6, color: "#444" });
+  [["Wrong strings sound", "Rest i-m-a on the tier before the bar starts; the fingers never leave those three strings."],
+   ["Lost on a tier shift", "Only the index and ring change strings — the middle stays on B in both tiers."],
+   ["Thumb hits the tier", "Bass on the 4th string? Use the higher tier for that chord."],
+   ["Chord sounds thin", "Check the shape on page 3 — every note your tier picks must be fretted or open."],
+   ["Too fast for me", "Drop the metronome 10 bpm. Clean beats fast."]].forEach((f, i) => {
+    const ry = dy + 10 + i * 30;
+    pdf.rrect(L, ry, CW, 26, 7, { fill: i % 2 ? "#ffffff" : SK.cream, stroke: SK.creamB, lw: 0.5 });
+    pdf.text(f[0], L + 12, ry + 16, { font: "B", size: 8.4, color: SK.ink });
+    pdf.text(f[1], L + 140, ry + 16, { font: "R", size: 7.6, color: "#333" });
+  });
+  para(pdf, credit + " This lead sheet is an independent practice aid and is not affiliated with or endorsed by Skeptical Guitarist Publications.", L, 690, CW, { size: 7, lh: 9, color: "#888" });
+
+  /* ---- 8. back cover ---- */
+  pdf.addPage(); pageNo++;
+  pdf.rect(0, 0, 612, 792, { fill: SK.dark });
+  pdf.rect(0, 0, 612, 116, { fill: SK.gold });
+  pdf.text("SMOOTH KEYZ ACADEMY · GUITAR METHOD SERIES", 44, 46, { font: "B", size: 8, track: 1, color: SK.dark });
+  bigTitle(pdf, [["FEWER FINGERS. MORE MUSIC.", SK.dark]], 42, 92, 40);
+  para(pdf, `Two tiers, one thumb, and chords that need one or two fingers. ${title} with ${plan.shape}-family shapes${plan.capo ? " and a capo at fret " + plan.capo : ""}, the tier and thumb string under every chord, and three patterns that keep your fingers where they are.`, 44, 160, 520, { size: 10.5, lh: 15, color: "#ddd" });
+  pdf.text("INSIDE", 44, 236, { font: "B", size: 10, track: 1.5, color: SK.gold });
+  [["The tiers", "Thumb on 6-5-4; lower tier D-G-B; higher tier G-B-e."], ["The shapes", `${shapes.map(s => s.name).slice(0, 8).join(", ")}${shapes.length > 8 ? "…" : ""}`],
+   ["Three patterns", "Lower-Tier Roll, Higher-Tier Roll and Overlap Switch."], ["The song", `${title} — bar-by-bar chart and lyrics with small chords.`], ["Practice", "A 7-day plan and fix-it chart."]]
+    .forEach((it, i) => { const yy = 260 + i * 36; pdf.circle(56, yy, 9, { fill: SK.gold }); pdf.text(String(i + 1), 56, yy + 3.3, { font: "B", size: 9, color: SK.dark, align: "center" }); pdf.text(it[0], 74, yy - 1, { font: "B", size: 10, color: "#fff" }); pdf.text(it[1], 74, yy + 12, { font: "R", size: 8.4, color: "#aaa" }); });
+  pdf.image("logoBig", 44, 600, 96, 94);
+  pdf.text("SMOOTH KEYZ ACADEMY", 152, 636, { font: "B", size: 12, color: "#fff" });
+  pdf.text("By John H. Hinson III, PhD", 152, 652, { font: "R", size: 8.6, color: "#bbb" });
+  para(pdf, "Simplified chord charts for personal practice. Songs © their writers and publishers; use a licensed lyric sheet for public use. Overlapping Tier System concept: Bruce Emery, Skeptical Guitarist Publications.", 340, 624, 228, { size: 7.4, lh: 10, color: "#888" });
+  pdf.text("THUMB IT · TIER IT · PLAY IT", 44, 750, { font: "B", size: 11, track: 1.5, color: SK.gold });
+
+  pdf.info.Title = `${title} - Overlapping Tier Fingerpicking (Key ${keyTxt})`;
+  pdf.info.Author = "John H. Hinson III, PhD - Smooth Keyz Academy";
+  pdf.info.ShedChart = JSON.stringify(model);
+  return pdf.build();
+}
+
+globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? parsePdfChart : undefined,parseWordsChart: typeof parseWordsChart !== 'undefined' ? parseWordsChart : undefined,transposeModel: typeof transposeModel !== 'undefined' ? transposeModel : undefined,modelToNumbers: typeof modelToNumbers !== 'undefined' ? modelToNumbers : undefined,renderChartPdf: typeof renderChartPdf !== 'undefined' ? renderChartPdf : undefined,renderEbookPdf: typeof renderEbookPdf !== 'undefined' ? renderEbookPdf : undefined,renderTierEbookPdf: typeof renderTierEbookPdf !== 'undefined' ? renderTierEbookPdf : undefined,parseKey: typeof parseKey !== 'undefined' ? parseKey : undefined,keyName: typeof keyName !== 'undefined' ? keyName : undefined,KEY_LIST_MAJOR: typeof KEY_LIST_MAJOR !== 'undefined' ? KEY_LIST_MAJOR : undefined,KEY_LIST_MINOR: typeof KEY_LIST_MINOR !== 'undefined' ? KEY_LIST_MINOR : undefined,allChords: typeof allChords !== 'undefined' ? allChords : undefined,cloneModel: typeof cloneModel !== 'undefined' ? cloneModel : undefined};
 })();
 
 </script>
@@ -3340,9 +3820,9 @@ globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? pa
   if(!B || !T){ console.warn("Key tools unavailable"); return; }
   const $ = s => document.querySelector(s);
   const fromSel = $("#keyFrom"), toSel = $("#keyTo"), fmtSel = $("#keyFmt"), shapeSel = $("#keyShapes");
-  const info = $("#keyInfo"), btnChart = $("#keyShowChart"), btnBook = $("#keyShowBook"), btnDl = $("#pdfDownload"), btnMake = $("#keyMake");
+  const info = $("#keyInfo"), btnChart = $("#keyShowChart"), btnBook = $("#keyShowBook"), btnTier = $("#keyShowTier"), btnDl = $("#pdfDownload"), btnMake = $("#keyMake");
   const charts = new Map();       // sheet id → Promise<model>
-  const generated = new Map();    // source title → { chartId, bookId }
+  const generated = new Map();    // source title → { chartId, bookId, tierId }
   let current = { id: null, model: null }, busy = false, lastActive = undefined;
 
   const opt = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; return o; };
@@ -3379,7 +3859,7 @@ globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? pa
     const st = B.state, s = st.sheets.find(x => x.id === st.activeSheet) || null;
     btnDl.disabled = !s;
     refreshGenButtons();
-    if(!s){ current = { id: null, model: null }; setEnabled(false); setInfo("Open a PDF chord chart to change its key or build an ebook."); return; }
+    if(!s){ current = { id: null, model: null }; setEnabled(false); setInfo("Open a PDF chord chart to change its key or build an ebook or Tier ebook."); return; }
     if(current.id === s.id && current.model) return;
     current = { id: s.id, model: null };
     setEnabled(false); setInfo("Reading chords…");
@@ -3402,7 +3882,7 @@ globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? pa
   function refreshGenButtons(){
     const g = current.model ? generated.get(current.model.title) : null;
     const has = id => id && B.state.sheets.some(s => s.id === id);
-    btnChart.disabled = !(g && has(g.chartId)); btnBook.disabled = !(g && has(g.bookId));
+    btnChart.disabled = !(g && has(g.chartId)); btnBook.disabled = !(g && has(g.bookId)); btnTier.disabled = !(g && has(g.tierId));
   }
 
   async function generate(){
@@ -3412,24 +3892,28 @@ globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? pa
     const fk = T.parseKey(fromSel.value); if(fk) model.key = fk;
     const toKey = T.parseKey(to);
     busy = true; setEnabled(false);
-    B.setStatus && B.setStatus(`Building ${to} chart and ebook…`);
+    B.setStatus && B.setStatus(`Building ${to} chart, ebook and Tier ebook…`);
     try{
       const t = T.transposeModel(model, toKey);
       const numbers = fmtSel.value === "numbers";
       const chartBytes = await T.renderChartPdf(numbers ? T.modelToNumbers(t) : t, { embed: t });
       const bookBytes = await T.renderEbookPdf(t, { shapeKey: shapeSel.value });
+      const tierBytes = await T.renderTierEbookPdf(t, { shapeKey: shapeSel.value });
       const title = model.title || "Song";
       const chartName = safeFile(`${title} - Key ${to}${numbers ? " Numbers" : ""}.pdf`);
       const bookName = safeFile(`${title} - Easy Fingerpicking eBook - Key ${to}.pdf`);
+      const tierName = safeFile(`${title} - Tier eBook - Key ${to}.pdf`);
       // replace older copies with the same name
-      for(const s of [...B.state.sheets]) if(s.name === chartName || s.name === bookName) B.removeSheet(s);
+      for(const s of [...B.state.sheets]) if(s.name === chartName || s.name === bookName || s.name === tierName) B.removeSheet(s);
+      const tier = await B.addPdf(new File([tierBytes], tierName, { type: "application/pdf" }), { silent: true });
       const book = await B.addPdf(new File([bookBytes], bookName, { type: "application/pdf" }), { silent: true });
       const chart = await B.addPdf(new File([chartBytes], chartName, { type: "application/pdf" }), { silent: true });
       if(chart) charts.set(chart.id, Promise.resolve(Object.assign(T.cloneModel(t), {})));
       if(book) charts.set(book.id, Promise.resolve(T.cloneModel(t)));
-      generated.set(title, { chartId: chart && chart.id, bookId: book && book.id });
+      if(tier) charts.set(tier.id, Promise.resolve(T.cloneModel(t)));
+      generated.set(title, { chartId: chart && chart.id, bookId: book && book.id, tierId: tier && tier.id });
       B.scheduleAutosave && B.scheduleAutosave(true);
-      B.toast(`New ${numbers ? "numbers chart" : "chart in " + to} + easy fingerpicking ebook added`, 3600);
+      B.toast(`New ${numbers ? "numbers chart" : "chart in " + to} + easy fingerpicking ebook + Tier ebook added`, 3600);
       if(chart) await B.showSheet(chart.id);
     }catch(e){
       console.error(e); B.toast("Couldn't build the new PDFs: " + (e && e.message || e), 5000);
@@ -3446,6 +3930,7 @@ globalThis.ShedTools = {parsePdfChart: typeof parsePdfChart !== 'undefined' ? pa
   fromSel.addEventListener("change", () => { const pk = T.parseKey(fromSel.value); if(pk) fillTo(pk.minor, ""); });
   btnChart.addEventListener("click", () => { const g = current.model && generated.get(current.model.title); if(g) B.showSheet(g.chartId); });
   btnBook.addEventListener("click", () => { const g = current.model && generated.get(current.model.title); if(g) B.showSheet(g.bookId); });
+  btnTier.addEventListener("click", () => { const g = current.model && generated.get(current.model.title); if(g) B.showSheet(g.tierId); });
   btnDl.addEventListener("click", () => {
     const s = B.state.sheets.find(x => x.id === B.state.activeSheet); if(!s) return;
     const url = URL.createObjectURL(s.file); const a = document.createElement("a");
